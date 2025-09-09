@@ -90,4 +90,4 @@ async def get_location(message:Message, state:FSMContext):
 
 @user_hendler.callback_query(F.data == "eng")
 async def eng_language(callback: CallbackQuery):
-    await callback.message.answer("🇺🇸 Eng language") 
+    await callback.message.answer("🇺🇸 Eng language")
