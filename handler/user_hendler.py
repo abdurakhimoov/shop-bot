@@ -1,11 +1,15 @@
-from aiogram.types import (Message, CallbackQuery, ReplyKeyboardRemove)
+from aiogram.types import (Message, CallbackQuery, ReplyKeyboardRemove, FSInputFile, InputMediaPhoto)
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 from aiogram import F, Router
-from .buttons import region, register_ikb, menu_ikb, phone, location
-from database.query import is_register
-import re
+from .buttons import (
+    region, register_ikb, menu_kb, 
+    phone, location, food_text, 
+    menu_register, success_text, contact,
+    menu_fastfood_photo, food_button, plus_minus_button)
+from database.query import is_register, save_users, get_food
+from .filters import check_phone, check_location
 
 user_hendler = Router()
 
@@ -13,13 +17,6 @@ class Register(StatesGroup):
     fullname = State()
     phone = State()
     location = State()
-
-def check_phone(phone: str) -> bool:
-    pattern = r"^\+998\d{9}$"
-    return bool(re.match(pattern, phone))
-
-def check_location(lat: float, lon: float) -> bool:
-    return 37 <= lat <= 45 and 55 <= lon <= 73
 
 @user_hendler.message(CommandStart())
 async def start(message: Message):
@@ -30,22 +27,9 @@ async def uzb_language(callback: CallbackQuery):
     await callback.message.edit_reply_markup(reply_markup=None)
     user_id = callback.from_user.id
     if is_register(user_id):
-        menu_text = "✅ Siz allaqachon ro'yxatdan o'tgansiz!\n\n" \
-                   "🍕 Marhamat, menyudan tanlang:"
-        await callback.message.answer(menu_text, reply_markup=menu_ikb)
+        await callback.message.bot.send_message(chat_id=user_id, text=menu_register, reply_markup=menu_kb)
     else:
-        food_text = """
-        👋 Assalomu alaykum! Bizning FastFoodBot ga xush kelibsiz!
-        🍕🍔🌯 Tezkor va mazali taomlarni buyurtma qilish uchun avval ro'yxatdan o'ting.
-
-        Iltimos, quyidagi ma'lumotlaringizni kiriting:
-        1️⃣ To'liq ismingiz ✍️
-        2️⃣ Telefon raqamingiz 📱 (kontakt yuborishingiz ham mumkin)
-        3️⃣ Yetkazib berish manzilingiz 🏠
-
-        ✅ Ro'yxatdan o'tib bo'lgach, siz osonlik bilan buyurtma bera olasiz.
-        """
-        await callback.message.answer(food_text, reply_markup=register_ikb)
+        await callback.message.bot.send_message(chat_id=user_id, text=food_text, reply_markup=register_ikb)
     await callback.answer()
 
 
@@ -77,17 +61,111 @@ async def get_phone(message: Message, state: FSMContext):
     else:
         await message.answer("Telefon raqam Xato ⚠️", reply_markup=phone)
 
-    
 
 @user_hendler.message(Register.location)
 async def get_location(message:Message, state:FSMContext):
     if message.location:
-        lat = message.location.latitude
-        lot = message.location.longitude
-        await message.answer(f"{lat}.{lot}", reply_markup=ReplyKeyboardRemove())
-        await state.update_data(lat=lat, lot=lot)
+        if check_location(message.location.latitude, message.location.longitude):
+            data = await state.get_data()
+            save_users(
+                data["fullname"],
+                data["phone"],
+                message.from_user.id,
+                message.location.longitude,
+                message.location.latitude,
+                message.from_user.username or "NoUsername"
+            )
+            lat = message.location.latitude
+            long = message.location.longitude
+            await message.answer(f"joylashuv qabul qilindi ✅", reply_markup=ReplyKeyboardRemove())
+            await message.answer(text=success_text, reply_markup=menu_kb)
+            await state.update_data(lat=lat, long=long)
+            await state.clear()
+    else:
+        await message.answer("Joylashuv hato Button orqali yuborng! ⚠️",reply_markup=location)
+
+@user_hendler.message(F.text == "📞 Aloqa")
+async def get_phone(message:Message):
+    await message.answer(text=contact)
+
+@user_hendler.message(F.text == "📋 Menu")
+async def category_menu(message:Message):
+    photo = menu_fastfood_photo
+    await message.answer_photo(photo= photo, caption="🍴 Menyudan tanlab savatga qushing!", reply_markup= await food_button())
+
+
+@user_hendler.callback_query(F.data.startswith("food_"))
+async def get_one_food(call: CallbackQuery):
+    try:
+        id = int(call.data.split("_")[1])
+        food = get_food(id)
+        
+        if not food:
+            await call.answer("Mahsulot topilmadi! 🛑")
+            return
+        
+        image_path = food[2]
+        
+        import os
+        if not os.path.exists(image_path):
+            print(f"❌ Rasm topilmadi: {image_path}")
+            image_path = "images/default_food.jpg"
+            if not os.path.exists(image_path):
+                await call.answer("Rasm topilmadi! 🛑")
+                return
+        
+        file_size = os.path.getsize(image_path) / 1024 / 1024  # MB
+        if file_size > 5:
+            print(f"⚠️ Rasm hajmi juda katta: {file_size:.2f}MB")
+            image_path = "images/small_default.jpg"
+        
+        image = FSInputFile(image_path)
+        media = InputMediaPhoto(
+            media=image,
+            caption=f"🍕 {food[1]}\n💵 Narxi: {food[3]} so'm"
+        )
+        
+        await call.message.edit_media(
+            media=media, 
+            reply_markup=plus_minus_button(food[0], 1)
+        )
+        
+    except Exception as e:
+        print(f"❌ Xatolik get_one_food: {e}")
+        await call.answer("Xatolik yuz berdi! 🛑")
+
+@user_hendler.callback_query(F.data.startswith("minus_"))
+async def food_minus(call: CallbackQuery):
+    data = call.data.split("_")
+    food_id = int(data[1])
+    quantity = int(data[2])
+    cheklov = 1
+    if quantity > cheklov:
+        quantity -= 1
+        await call.message.edit_reply_markup(reply_markup=plus_minus_button(food_id, quantity))
+    else:
+        await call.answer(f"mahsulot {cheklov} tadan kam bo'lishi mumkin emas! 🛑")
+
+@user_hendler.callback_query(F.data.startswith("plus_"))
+async def food_plus(call: CallbackQuery):
+    data = call.data.split("_")
+    food_id = int(data[1])
+    quantity = int(data[2])
+    cheklov = 15
+    if quantity < cheklov:
+        quantity += 1
+        await call.message.edit_reply_markup(reply_markup=plus_minus_button(food_id, quantity))
+    else:
+        await call.answer(f"mahsulot {cheklov} tadan ko'p bo'lishi mumkin emas! 🛑")
+
+
+@user_hendler.callback_query(F.data == "cancel_food")
+async def food_cancell(call:CallbackQuery):
+    photo = menu_fastfood_photo
+    await call.message.edit_media(media=InputMediaPhoto(media = photo, caption="🍴 Menyudan tanlab savatga qushing!"), reply_markup= await food_button())
 
 
 @user_hendler.callback_query(F.data == "eng")
 async def eng_language(callback: CallbackQuery):
-    await callback.message.answer("🇺🇸 Eng language")
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer("Sorry, We dont support English yet, please choose another language 🛑 (>_<)", reply_markup=region)
